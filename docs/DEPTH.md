@@ -27,6 +27,11 @@
 | TRAP-44 | 分布外警戒转人工 | 显式边界验证与可定位回执 | `src/glycol_watch/frost_curve/service.py` | `tests/test_frost_curve.py::test_ood_can_veto_a_high_point_forecast` |
 | TRAP-53 | 逐笔与批量推断一致 | 显式边界验证与可定位回执 | `src/glycol_watch/refill_fit/service.py` | `tests/test_refill_fit.py::test_batch_and_singleton_agree` |
 | TRAP-54 | 上游变化更新预览指纹 | 显式边界验证与可定位回执 | `src/glycol_watch/dispatch_receipt/service.py` | `tests/test_dispatch_receipt.py::test_changed_input_rejects_old_preview` |
+| TRAP-61 | 小分区把波动误报漂移 | 区内任一侧样本低于 8 条只下 `INSUFFICIENT_EVIDENCE`，保留读数不下漂移结论 | `src/glycol_watch/tow_drift/service.py` | `tests/test_tow_drift.py::test_small_samples_are_inconclusive_not_drift` |
+| TRAP-62 | 分区占比变化冒充区内异常 | 占比变化只置 `composition_only`，区内读数未越线仍判 `STABLE` | `src/glycol_watch/tow_drift/service.py` | `tests/test_tow_drift.py::test_share_change_without_within_area_move_is_not_area_anomaly` |
+| TRAP-63 | 反向局部漂移在合并视图抵消 | 逐分区独立判定，两区各自漂移时分别进入 `shifted_areas` | `src/glycol_watch/tow_drift/service.py` | `tests/test_tow_drift.py::test_opposite_area_drifts_surface_even_when_pooled_looks_normal` |
+| TRAP-64 | 无历史分区臆造漂移 | 基线为空判 `AREA_WITHOUT_HISTORY`，当班缺样本判 `NO_CURRENT_SAMPLE` | `src/glycol_watch/tow_drift/service.py` | `tests/test_tow_drift.py::test_area_without_history_is_unknown_evidence` |
+| TRAP-65 | 晚到记录提前参与判断、修订后结论过期 | 收件前不入判定输入；修订读数后按新版本整体重算分区结论与警报 | `src/glycol_watch/tow_drift/service.py` | `tests/test_tow_drift.py::test_late_records_excluded_until_received_then_recomputed_on_revision` |
 
 ## 对账与不变量规则
 

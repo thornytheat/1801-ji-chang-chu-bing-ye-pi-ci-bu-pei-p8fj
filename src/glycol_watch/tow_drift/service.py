@@ -1,8 +1,21 @@
 from collections import Counter
-from .contracts import deice_ShiftReport
+from math import isfinite
+from .contracts import deice_ShiftReport, deice_AreaVerdict
 from .buckets import deice_column_shift, deice_fit_breaks, deice_hist_counts, deice_psi
 from ..frost_curve.service import deice_FEATURE_NAMES, deice_support_check
 from ..profile import deice_AREA_NAMES
+
+__all__ = ('deice_watch', 'deice_largest_contributors', 'deice_conditional_population', 'deice_isolate_mix',
+           'deice_window_feedback', 'deice_paired_historical_reasons', 'deice_area_drift_verdicts',
+           'deice_shift_alert_index', 'deice_observable_shift_alerts',
+           'deice_column_shift', 'deice_fit_breaks', 'deice_hist_counts', 'deice_psi',
+           'deice_MIN_AREA_SAMPLES', 'deice_SHARE_TOLERANCE', 'deice_SHIFT_PSI')
+
+# 样本量低于该值时，区内 PSI 只作参考，不下漂移结论，统一标记证据不足
+deice_MIN_AREA_SAMPLES = 8
+# 分区占比变化超过该绝对值时，提示结构（分区构成）变化，但不据此报区内异常
+deice_SHARE_TOLERANCE = .1
+deice_SHIFT_PSI = .25
 
 
 def deice_watch(reference, present, geometry):
@@ -72,8 +85,7 @@ def deice_isolate_mix(reference,present):
     return {'balance':sum(item['distance'] for item in deice_entries)/2,'focus':deice_dominant['area'],'rows':deice_entries}
 
 
-def deice_window_feedback(area, baseline, current, threshold=.25):
-    from math import isfinite
+def deice_window_feedback(area, baseline, current, threshold=deice_SHIFT_PSI):
     if threshold<=0 or not isfinite(threshold):
         raise ValueError('漂移报警线须为正有限值')
     baseline = [row for row in baseline if row.area==area]
@@ -86,6 +98,8 @@ def deice_window_feedback(area, baseline, current, threshold=.25):
         if deice_score.divergence>=threshold:
             deice_identified.append(deice_score.public())
     return sorted(deice_identified,key=lambda item:(-item['psi'],item['feature']))
+
+
 def deice_paired_historical_reasons(present,geometry,reference):
     deice_known = {deice_record.area for deice_record in reference}
     deice_suspect = [deice_support_check(deice_record,geometry,deice_known) for deice_record in present]
@@ -93,9 +107,62 @@ def deice_paired_historical_reasons(present,geometry,reference):
     return {'items':len(deice_suspect),'review':sum(not deice_finding.accepted for deice_finding in deice_suspect),
             'reasons':dict(counts),'furthest':max((item.novelty for item in deice_suspect),default=0.)}
 
-def deice_observable_shift_alerts(present, reference, geometry):
-    current = tuple(present)
-    deice_training = tuple(reference)
-    deice_changes = deice_watch(deice_training,current,geometry)
-    return [{'area':area,'alerts':deice_window_feedback(area,deice_training,current)} for area in deice_AREA_NAMES
-            if any(deice_part['area']==area and deice_part['current']>=3 for deice_part in deice_changes.areas)]
+
+def deice_area_drift_verdicts(reference, present, min_samples=deice_MIN_AREA_SAMPLES,
+                              psi_threshold=deice_SHIFT_PSI, share_tolerance=deice_SHARE_TOLERANCE):
+    """按分区下当班读数漂移结论。
+
+    判定只在同一分区内做：分区占比变化只标结构变化，区内读数没变不报区内异常；
+    两个分区方向相反的漂移不会在合并视图里互相抵消；样本不足或无历史样本不下漂移结论。
+    结论只依据传入样本，晚到记录应在调用前按收件时点过滤，修订后用新读数整体重算。
+    """
+    if min_samples < 1:
+        raise ValueError('分区最小样本量须为正整数')
+    if psi_threshold <= 0 or not isfinite(psi_threshold):
+        raise ValueError('漂移报警线须为正有限值')
+    if share_tolerance <= 0 or not isfinite(share_tolerance):
+        raise ValueError('占比变化阈值须为正有限值')
+    deice_old_areas = Counter(row.area for row in reference)
+    deice_new_areas = Counter(row.area for row in present)
+    deice_n_old = max(1, len(reference))
+    deice_n_new = max(1, len(present))
+    deice_verdicts = []
+    for area in deice_AREA_NAMES:
+        deice_previous = tuple(row for row in reference if row.area == area)
+        current = tuple(row for row in present if row.area == area)
+        share_before = deice_old_areas[area] / deice_n_old
+        share_now = deice_new_areas[area] / deice_n_new
+        share_delta = round(share_now - share_before, 5)
+        if not deice_previous:
+            # 无历史样本：无基线可比较，标证据不足且不臆造结构或漂移结论
+            state, alerts, composition_only = 'AREA_WITHOUT_HISTORY', (), False
+        elif not current:
+            state, alerts, composition_only = 'NO_CURRENT_SAMPLE', (), False
+        elif min(len(deice_previous), len(current)) < min_samples:
+            # 样本少时分区波动容易被报成漂移，保留证据但不下漂移结论
+            state, alerts = 'INSUFFICIENT_EVIDENCE', ()
+            composition_only = abs(share_delta) >= share_tolerance
+        else:
+            alerts = tuple(deice_window_feedback(area, deice_previous, current, psi_threshold))
+            state = 'SHIFTED' if alerts else 'STABLE'
+            composition_only = abs(share_delta) >= share_tolerance
+        deice_verdicts.append(deice_AreaVerdict(
+            area, state, len(deice_previous), len(current), round(share_before, 5), round(share_now, 5),
+            share_delta, composition_only, alerts))
+    return tuple(deice_verdicts)
+
+
+def deice_shift_alert_index(verdicts):
+    """按分区结论汇总当班漂移警报：只收区内漂移，结构变化单列不冒充区内异常。"""
+    deice_alerts = [{'area': verdict.area, 'state': verdict.state,
+                     'composition_only': verdict.composition_only, 'alerts': list(verdict.alerts)}
+                    for verdict in verdicts if verdict.state == 'SHIFTED' or verdict.composition_only]
+    shifted = tuple(item['area'] for item in deice_alerts if item['state'] == 'SHIFTED')
+    composition = tuple(item['area'] for item in deice_alerts if item['composition_only'])
+    return {'shifted_areas': shifted, 'composition_only_areas': composition, 'areas': deice_alerts}
+
+
+def deice_observable_shift_alerts(present, reference, geometry=None, min_samples=deice_MIN_AREA_SAMPLES,
+                                  psi_threshold=deice_SHIFT_PSI, share_tolerance=deice_SHARE_TOLERANCE):
+    deice_verdicts = deice_area_drift_verdicts(reference, present, min_samples, psi_threshold, share_tolerance)
+    return deice_shift_alert_index(deice_verdicts)

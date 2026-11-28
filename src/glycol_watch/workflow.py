@@ -9,7 +9,7 @@ from .glycol_ledger.service import deice_for_decision, deice_revision_chain, dei
 from .frost_curve.service import deice_learn_geometry, deice_signal_row, deice_support_check, deice_perturbation_paths, deice_feature_quality, deice_summarize_feature_flags
 from .refill_fit.service import deice_fit, deice_paired, deice_local_sensitivity, deice_measurement_uncertainty, deice_grouped_fit_effects, deice_attribution_breakdown, deice_scored_revisions, deice_low_high_accounts
 from .mix_validation.service import deice_calibrate, deice_evaluate, deice_benchmark, deice_audit_residuals, deice_reliability_points, deice_choose_operating_threshold
-from .tow_drift.service import deice_watch, deice_conditional_population, deice_isolate_mix, deice_paired_historical_reasons, deice_observable_shift_alerts
+from .tow_drift.service import deice_watch, deice_conditional_population, deice_isolate_mix, deice_paired_historical_reasons, deice_area_drift_verdicts, deice_shift_alert_index
 from .tanker_load.service import deice_build_plan, deice_judge, deice_affected, deice_reserve_sensitivity, deice_availability_impact
 from .dispatch_receipt.service import deice_fingerprint
 
@@ -40,6 +40,7 @@ class Session:
         baseline = deice_benchmark([row.target for row in deice_training if not row.censored],deice_CLASSIFICATION)
         self.validation = deice_evaluate(deice_paired(self.model,audit_rows),self.calibration,baseline,deice_CLASSIFICATION)
         self.shift = deice_watch(deice_training,tuple(self.live_signals.values()),self.geometry)
+        self.area_verdicts = deice_area_drift_verdicts(deice_training,tuple(self.live_signals.values()))
         self.candidates = tuple(deice_judge(ticket,self.live_signals[ticket.reference],self.calibration,
                                       deice_support_check(self.live_signals[ticket.reference],self.geometry,
                                                     {row.area for row in deice_training}),self.model)
@@ -61,7 +62,8 @@ class Session:
                 'training_support':deice_feature_quality(self.training,self.geometry),
                 'training_residuals':deice_grouped_fit_effects(self.model,self.training),
                 'projection_boundaries':deice_low_high_accounts(self.model,incoming),
-                'shift_alerts':deice_observable_shift_alerts(incoming,self.training,self.geometry),
+                'shift_alerts':deice_shift_alert_index(self.area_verdicts),
+                'area_drift':[verdict.public() for verdict in self.area_verdicts],
                 'flagged_signals':deice_summarize_feature_flags(incoming,self.geometry,{row.area for row in self.training}),
                 'residuals':deice_audit_residuals(evaluation,self.calibration),
                 'reliability':deice_reliability_points(evaluation,self.calibration),
